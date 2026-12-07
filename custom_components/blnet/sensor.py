@@ -29,6 +29,9 @@ _DIRECT_KINDS: dict[InputKind, tuple[str, SensorDeviceClass, str]] = {
         "Einstrahlung", SensorDeviceClass.IRRADIANCE, UnitOfIrradiance.WATTS_PER_SQUARE_METER
     ),
 }
+# The TA port loses the type bits of a negative value (pyblnet-async reports it as a
+# temperature), so a room sensor below 0 °C must not turn its entity unavailable.
+_TEMPERATURE_KINDS = frozenset({InputKind.TEMPERATURE, InputKind.ROOM_TEMPERATURE})
 
 
 async def async_setup_entry(
@@ -138,7 +141,13 @@ class BLNETDirectInputSensor(BLNETDirectEntity, SensorEntity):
 
     def _item(self) -> DirectInput | None:
         item = self.coordinator.data.inputs.get(self._channel) if self.coordinator.data else None
-        return item if item is not None and item.kind is self._kind else None
+        if item is None:
+            return None
+        if item.kind is self._kind:
+            return item
+        if item.kind in _TEMPERATURE_KINDS and self._kind in _TEMPERATURE_KINDS:
+            return item
+        return None
 
     @property
     def available(self) -> bool:

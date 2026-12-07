@@ -4,7 +4,7 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
-from pyblnet_async import BLNETConnectionError
+from pyblnet_async import BLNETConnectionError, DirectInput, InputKind
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_SCAN_INTERVAL, STATE_OFF, STATE_ON, STATE_UNAVAILABLE
@@ -111,6 +111,49 @@ async def test_heat_meter_turns_active_later(hass, client, direct, entry_ta, fre
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert _state(hass, "sensor", "blnet_direct_heat_meter_2_energy").state == "47182.8"
+
+
+async def _fetch_inputs(hass, direct, freezer, inputs):
+    direct.async_fetch.return_value = replace(DIRECT, inputs={**DIRECT.inputs, **inputs})
+    freezer.tick(timedelta(seconds=61))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+
+async def test_negative_temperature(hass, client, direct, entry_ta_only, freezer):
+    # set up at a positive value, then below zero (outdoor sensor, raw 0xFFF7)
+    await _setup(hass, entry_ta_only)
+    await _fetch_inputs(
+        hass, direct, freezer, {1: DirectInput(1, InputKind.TEMPERATURE, -0.9, "°C", 0xFFF7)}
+    )
+    assert _state(hass, "sensor", "blnet_sensor_blnet analog 1").state == "-0.9"
+    await _fetch_inputs(
+        hass, direct, freezer, {1: DirectInput(1, InputKind.TEMPERATURE, 0.3, "°C", 0x2003)}
+    )
+    assert _state(hass, "sensor", "blnet_sensor_blnet analog 1").state == "0.3"
+
+
+async def test_room_temperature_below_zero_stays_available(
+    hass, client, direct, entry_ta_only, freezer
+):
+    room = DirectInput(1, InputKind.ROOM_TEMPERATURE, 21.0, "°C", 0x70D2)
+    direct.async_fetch.return_value = replace(DIRECT, inputs={**DIRECT.inputs, 1: room})
+    await _setup(hass, entry_ta_only)
+    assert _state(hass, "sensor", "blnet_sensor_blnet analog 1").state == "21.0"
+    await _fetch_inputs(
+        hass, direct, freezer, {1: DirectInput(1, InputKind.TEMPERATURE, -0.5, "°C", 0xFFFB)}
+    )
+    assert _state(hass, "sensor", "blnet_sensor_blnet analog 1").state == "-0.5"
+
+
+async def test_temperature_turning_into_flow_is_unavailable(
+    hass, client, direct, entry_ta_only, freezer
+):
+    await _setup(hass, entry_ta_only)
+    await _fetch_inputs(
+        hass, direct, freezer, {1: DirectInput(1, InputKind.FLOW, 4.0, "l/h", 0x3001)}
+    )
+    assert _state(hass, "sensor", "blnet_sensor_blnet analog 1").state == STATE_UNAVAILABLE
 
 
 # --- TA port only -------------------------------------------------------------
